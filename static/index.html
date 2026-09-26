@@ -76,6 +76,8 @@
   <button class="tab-btn" onclick="switchTab('montecarlo')">Monte Carlo</button>
   <button class="tab-btn" onclick="switchTab('holdings')">Holdings</button>
   <button class="tab-btn" onclick="switchTab('returns')">Returns</button>
+  <button class="tab-btn" onclick="switchTab('changes')">Changes</button>
+  <button class="tab-btn" onclick="switchTab('backtest')">Backtest</button>
 </div>
 
 <!-- ─── DASHBOARD ─────────────────────────────────────────────────── -->
@@ -98,7 +100,7 @@
       <div class="text-xl font-bold text-indigo-400" id="kpi-sector">—</div>
     </div>
     <div class="card p-4">
-      <div class="text-xs text-gray-500 mb-1">Expected Return (ann.)</div>
+      <div class="text-xs text-gray-500 mb-1">Expected Return (ann.) <span class="text-gray-600">(trailing momentum signal)</span></div>
       <div class="text-xl font-bold text-emerald-400" id="kpi-return">—</div>
     </div>
     <div class="card p-4">
@@ -106,10 +108,13 @@
       <div class="text-xl font-bold text-cyan-400" id="kpi-sharpe">—</div>
     </div>
     <div class="card p-4">
-      <div class="text-xs text-gray-500 mb-1">Return Range (P5–P95)</div>
+      <div class="text-xs text-gray-500 mb-1">Mean estimate range P5→P95</div>
       <div class="text-xl font-bold text-purple-400" id="kpi-range">—</div>
     </div>
   </div>
+
+  <!-- MC summary disclaimer -->
+  <div class="text-xs text-gray-600 mb-5 -mt-3">Numbers reflect trailing price history. Not a forecast of future returns.</div>
 
   <!-- Sector Tilt Cards -->
   <div class="mb-6">
@@ -177,6 +182,20 @@
       </table>
     </div>
   </div>
+
+  <!-- Dollar Position Sizing Panel -->
+  <div class="card p-4 mb-4 flex items-center gap-3 mt-6">
+    <span class="text-gray-400 text-sm">Portfolio size:</span>
+    <span class="text-gray-400">$</span>
+    <input type="number" id="portfolio-value" value="10000" min="1000" step="1000"
+      class="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-white text-sm w-32" />
+    <button onclick="loadSizing()" class="px-4 py-2 rounded-lg text-sm font-semibold text-white"
+      style="background: linear-gradient(135deg, #6366f1, #8b5cf6)">
+      Calculate Positions
+    </button>
+    <span id="sizing-summary" class="text-sm text-gray-400"></span>
+  </div>
+  <div id="sizing-table"></div>
 </div>
 
 <!-- ─── MONTE CARLO ─────────────────────────────────────────────── -->
@@ -205,7 +224,7 @@
   </div>
 
   <div class="card p-4">
-    <div class="text-sm font-semibold text-gray-400 mb-4 uppercase tracking-wider">Return Distribution (P5 → P95)</div>
+    <div class="text-sm font-semibold text-gray-400 mb-4 uppercase tracking-wider">Mean Estimate Range (P5 → P95) — not outcome probabilities</div>
     <div style="height:200px; position:relative">
       <canvas id="distChart"></canvas>
     </div>
@@ -285,12 +304,180 @@
   </div>
 </div>
 
+<!-- ─── CHANGES ─────────────────────────────────────────────────── -->
+<div id="tab-changes" class="tab-panel p-6">
+  <div class="flex items-center justify-between mb-4">
+    <div>
+      <div class="text-lg font-bold text-white">Quarter-over-Quarter Changes</div>
+      <div class="text-sm text-gray-500 mt-1" id="changes-subtitle">Allocation diff between the two most recent simulation runs</div>
+    </div>
+    <button onclick="loadChanges()" class="px-4 py-2 rounded-lg text-sm font-medium text-white bg-gray-700 hover:bg-gray-600">
+      ↻ Refresh
+    </button>
+  </div>
+
+  <!-- Insufficient history state -->
+  <div id="changes-no-history" class="card p-12 text-center hidden">
+    <div class="text-4xl mb-4">📅</div>
+    <div class="text-lg font-semibold text-white mb-2">Not enough history yet</div>
+    <div class="text-gray-400 text-sm">Run the simulation at least twice (across two different quarters) to see allocation changes.</div>
+  </div>
+
+  <!-- Loading state -->
+  <div id="changes-loading" class="card p-8 text-center hidden">
+    <div class="text-gray-400 text-sm">Loading changes...</div>
+  </div>
+
+  <!-- Results -->
+  <div id="changes-results" class="hidden">
+
+    <!-- Quarter shift header -->
+    <div class="card p-4 mb-5 glow">
+      <div class="text-sm font-semibold text-gray-400 mb-1 uppercase tracking-wider">Quarter Shift</div>
+      <div class="text-xl font-bold text-white" id="changes-shift-headline">—</div>
+    </div>
+
+    <!-- Sector allocation change bars -->
+    <div class="card p-4 mb-5">
+      <div class="text-sm font-semibold text-gray-400 mb-4 uppercase tracking-wider">Sector Allocation Shift</div>
+      <div id="changes-sector-bars" class="space-y-4"></div>
+    </div>
+
+    <!-- Positions table -->
+    <div class="card mb-5">
+      <div class="text-sm font-semibold text-gray-400 px-4 pt-4 pb-2 uppercase tracking-wider">Position Changes</div>
+      <div class="scroll-table">
+        <table>
+          <thead>
+            <tr>
+              <th>Ticker</th><th>Company</th><th>Sector</th>
+              <th>Prev Weight</th><th>New Weight</th><th>Change</th>
+            </tr>
+          </thead>
+          <tbody id="changes-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Summary strip -->
+    <div id="changes-summary" class="card p-4 text-sm text-gray-300"></div>
+
+  </div>
+</div>
+
+<!-- ─── BACKTEST ─────────────────────────────────────────────────── -->
+<div id="tab-backtest" class="tab-panel p-6">
+  <div class="flex items-center justify-between mb-4">
+    <div>
+      <div class="text-lg font-bold text-white">Walk-Forward Backtest</div>
+      <div class="text-sm text-gray-500 mt-1">Quarterly sector-tilt performance vs equal-weight benchmark</div>
+    </div>
+    <button onclick="runBacktest()" id="backtest-run-btn"
+      class="px-4 py-2 rounded-lg text-sm font-semibold text-white transition flex items-center gap-2"
+      style="background: linear-gradient(135deg, #6366f1, #8b5cf6)">
+      ▶ Run Backtest
+    </button>
+  </div>
+
+  <!-- Loading state -->
+  <div id="backtest-loading" class="card p-4 mb-6 hidden">
+    <div class="flex items-center gap-3 mb-3">
+      <div class="w-3 h-3 rounded-full bg-indigo-500 pulse"></div>
+      <div class="font-medium text-white">Running walk-forward backtest... (~30–60 seconds)</div>
+    </div>
+    <div class="progress-bar"><div class="progress-fill"></div></div>
+  </div>
+
+  <!-- Error / empty state -->
+  <div id="backtest-empty" class="card p-12 text-center hidden">
+    <div class="text-4xl mb-4">📊</div>
+    <div class="text-lg font-semibold text-white mb-2">No backtest run yet</div>
+    <div class="text-gray-400 text-sm mb-6">Click "Run Backtest" to evaluate the strategy across historical quarters.</div>
+  </div>
+
+  <!-- Results -->
+  <div id="backtest-results" class="hidden">
+
+    <!-- Row 1: Summary KPIs -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      <div class="card p-4 glow">
+        <div class="text-xs text-gray-500 mb-1">Hit Rate</div>
+        <div class="text-2xl font-bold text-indigo-400" id="bt-hit-rate">—</div>
+        <div class="text-xs text-gray-500 mt-1">beat equal-weight</div>
+      </div>
+      <div class="card p-4">
+        <div class="text-xs text-gray-500 mb-1">Avg Excess Return</div>
+        <div class="text-2xl font-bold" id="bt-avg-excess">—</div>
+        <div class="text-xs text-gray-500 mt-1">per quarter</div>
+      </div>
+      <div class="card p-4">
+        <div class="text-xs text-gray-500 mb-1">Sector Tilt Accuracy</div>
+        <div class="text-2xl font-bold text-cyan-400" id="bt-tilt-accuracy">—</div>
+        <div class="text-xs text-gray-500 mt-1">tilt sector outperformed</div>
+      </div>
+      <div class="card p-4">
+        <div class="text-xs text-gray-500 mb-1">Quarters Tested</div>
+        <div class="text-2xl font-bold text-purple-400" id="bt-n-quarters">—</div>
+        <div class="text-xs text-gray-500 mt-1">walk-forward periods</div>
+      </div>
+    </div>
+
+    <!-- Cumulative return sub-cards -->
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+      <div class="card p-4">
+        <div class="text-xs text-gray-500 mb-1">Cumulative Model Return</div>
+        <div class="text-3xl font-bold text-emerald-400" id="bt-cum-model">—</div>
+      </div>
+      <div class="card p-4">
+        <div class="text-xs text-gray-500 mb-1">Cumulative Benchmark Return</div>
+        <div class="text-3xl font-bold text-gray-400" id="bt-cum-bench">—</div>
+      </div>
+    </div>
+
+    <!-- Row 2: Cumulative return chart -->
+    <div class="card p-4 mb-6">
+      <div class="text-sm font-semibold text-gray-400 mb-4 uppercase tracking-wider">Cumulative Return — Model vs Benchmark</div>
+      <div style="height:300px; position:relative">
+        <canvas id="backtestChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Row 3: Per-quarter table -->
+    <div class="card mb-6">
+      <div class="text-sm font-semibold text-gray-400 px-4 pt-4 pb-2 uppercase tracking-wider">Per-Quarter Detail</div>
+      <div class="scroll-table">
+        <table id="backtest-table">
+          <thead>
+            <tr>
+              <th>Quarter</th>
+              <th>Sector Tilt</th>
+              <th>Predicted <span class="text-gray-600 font-normal normal-case">(signal)</span></th>
+              <th>Realized</th>
+              <th>Benchmark</th>
+              <th>vs Benchmark</th>
+              <th>Beat?</th>
+            </tr>
+          </thead>
+          <tbody id="backtest-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Row 4: Disclaimer -->
+    <div class="text-xs text-gray-600 leading-relaxed">
+      Backtest uses walk-forward methodology (no lookahead). Past performance does not predict future results.
+      Predicted returns are trailing momentum signals, not forecasts.
+    </div>
+
+  </div>
+</div>
+
 <!-- ─── JS ──────────────────────────────────────────────────────── -->
 <script>
 const API = '';
 let companies = [];
 let simResult = null;
-let sectorChart = null, mcChart = null, distChart = null, sectorRetChart = null;
+let sectorChart = null, mcChart = null, distChart = null, sectorRetChart = null, backtestChart = null;
 let pollInterval = null;
 
 const SECTOR_LABELS = {
@@ -351,6 +538,8 @@ function switchTab(name) {
   event.target.classList.add('active');
   if (name === 'returns' && !sectorRetChart) loadReturns();
   if (name === 'montecarlo' && simResult) renderMCCharts();
+  if (name === 'changes') loadChanges();
+  if (name === 'backtest') loadBacktest();
 }
 
 // ─── Simulation ─────────────────────────────────────────────────
@@ -682,6 +871,342 @@ async function loadReturns() {
   } catch (e) {
     tbody_top.innerHTML = `<tr><td colspan="5" class="text-center text-red-400 py-4">Error: ${e.message}</td></tr>`;
   }
+}
+
+// ─── Changes (QoQ Diff) ─────────────────────────────────────────
+async function loadChanges() {
+  const noHistory = document.getElementById('changes-no-history');
+  const loading = document.getElementById('changes-loading');
+  const results = document.getElementById('changes-results');
+
+  noHistory.classList.add('hidden');
+  results.classList.add('hidden');
+  loading.classList.remove('hidden');
+
+  try {
+    const res = await fetch('/api/allocation/diff');
+    if (!res.ok) throw new Error('API error ' + res.status);
+    const data = await res.json();
+
+    loading.classList.add('hidden');
+
+    if (data.status === 'insufficient_history') {
+      noHistory.classList.remove('hidden');
+      return;
+    }
+
+    results.classList.remove('hidden');
+
+    // Quarter shift headline
+    const prevQ = data.previous_quarter || '—';
+    const currQ = data.current_quarter || '—';
+    const prevLabel = SECTOR_LABELS[data.prev_best_sector] || data.prev_best_sector || '—';
+    const currLabel = SECTOR_LABELS[data.curr_best_sector] || data.curr_best_sector || '—';
+    document.getElementById('changes-subtitle').textContent =
+      `${prevQ} → ${currQ}`;
+    document.getElementById('changes-shift-headline').textContent =
+      data.tilt_changed
+        ? `${prevQ} → ${currQ}: Sector tilt flipped from ${prevLabel} → ${currLabel}`
+        : `${prevQ} → ${currQ}: Sector tilt unchanged (${currLabel})`;
+
+    // Sector bars
+    const sectorBars = document.getElementById('changes-sector-bars');
+    const shift = data.sector_shift || {};
+    sectorBars.innerHTML = Object.entries(shift)
+      .sort((a, b) => Math.abs(b[1].delta) - Math.abs(a[1].delta))
+      .map(([s, v]) => {
+        const color = SECTOR_COLORS[s] || '#6b7280';
+        const label = SECTOR_LABELS[s] || s;
+        const deltaSign = v.delta >= 0 ? '+' : '';
+        const deltaBadgeColor = v.delta > 0
+          ? 'background:rgba(16,185,129,0.15);color:#10b981'
+          : v.delta < 0
+            ? 'background:rgba(244,63,94,0.15);color:#f43f5e'
+            : 'background:#1f2937;color:#9ca3af';
+        const barPrev = Math.min(v.prev_pct, 100);
+        const barCurr = Math.min(v.curr_pct, 100);
+        return `
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <div class="text-sm font-medium" style="color:${color}">${label}</div>
+              <div class="flex items-center gap-2 text-xs text-gray-400">
+                <span>${v.prev_pct}%</span>
+                <span class="text-gray-600">→</span>
+                <span class="text-white font-semibold">${v.curr_pct}%</span>
+                <span class="badge" style="${deltaBadgeColor}">${deltaSign}${v.delta}%</span>
+              </div>
+            </div>
+            <div class="relative h-2 rounded bg-gray-800 overflow-hidden mb-1">
+              <div class="absolute left-0 top-0 h-full rounded opacity-40" style="width:${barPrev}%;background:${color}"></div>
+            </div>
+            <div class="relative h-2 rounded bg-gray-800 overflow-hidden">
+              <div class="absolute left-0 top-0 h-full rounded" style="width:${barCurr}%;background:${color}"></div>
+            </div>
+          </div>`;
+      }).join('');
+
+    // Positions table
+    const tbody = document.getElementById('changes-tbody');
+    const changeConfig = {
+      new:       { label: 'New',       rowStyle: 'background:rgba(16,185,129,0.08)',  textClass: 'green' },
+      removed:   { label: 'Removed',   rowStyle: 'background:rgba(244,63,94,0.08)',   textClass: 'red' },
+      increased: { label: '▲ Increased', rowStyle: '',                               textClass: 'green' },
+      decreased: { label: '▼ Decreased', rowStyle: '',                               textClass: 'red' },
+      unchanged: { label: 'Unchanged', rowStyle: '',                                  textClass: 'text-gray-500' },
+    };
+
+    tbody.innerHTML = (data.positions || []).map(p => {
+      const cfg = changeConfig[p.change] || { label: p.change, rowStyle: '', textClass: '' };
+      const deltaSign = p.delta >= 0 ? '+' : '';
+      const secColor = SECTOR_COLORS[p.sector] || '#6b7280';
+      return `
+        <tr style="${cfg.rowStyle}">
+          <td><span class="font-mono font-bold text-white">${p.ticker}</span></td>
+          <td class="text-gray-300">${p.company}</td>
+          <td><span style="color:${secColor}">${SECTOR_LABELS[p.sector] || p.sector}</span></td>
+          <td class="text-gray-400">${p.prev_weight > 0 ? p.prev_weight + '%' : '—'}</td>
+          <td class="text-white">${p.curr_weight > 0 ? p.curr_weight + '%' : '—'}</td>
+          <td><span class="${cfg.textClass}">${cfg.label} ${p.change !== 'new' && p.change !== 'removed' ? `(${deltaSign}${p.delta}%)` : ''}</span></td>
+        </tr>`;
+    }).join('');
+
+    // Summary strip
+    const s = data.summary || {};
+    document.getElementById('changes-summary').innerHTML =
+      `<span class="text-emerald-400 font-semibold">${s.new_positions} new</span>`
+      + ` · <span class="text-red-400 font-semibold">${s.removed_positions} removed</span>`
+      + ` · <span class="text-emerald-400">${s.increased} increased</span>`
+      + ` · <span class="text-red-400">${s.decreased} decreased</span>`
+      + ` · <span class="text-gray-500">${s.unchanged} unchanged</span>`;
+
+  } catch (e) {
+    loading.classList.add('hidden');
+    results.classList.remove('hidden');
+    document.getElementById('changes-shift-headline').textContent = 'Error loading changes: ' + e.message;
+  }
+}
+
+// ─── Position Sizing ────────────────────────────────────────────
+async function loadSizing() {
+  const val = parseFloat(document.getElementById('portfolio-value').value);
+  if (!val || val < 1) return;
+
+  const summaryEl = document.getElementById('sizing-summary');
+  const tableEl = document.getElementById('sizing-table');
+
+  summaryEl.textContent = 'Loading...';
+  tableEl.innerHTML = '<div class="text-gray-500 text-sm py-4 text-center">Fetching prices...</div>';
+
+  try {
+    const res = await fetch(`/api/allocation/sizing?portfolio_value=${encodeURIComponent(val)}`);
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || res.statusText);
+    }
+    const data = await res.json();
+
+    summaryEl.textContent =
+      `Invest $${data.total_invested.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})} across ${data.positions.length} positions · $${data.cash_leftover.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})} cash remaining`;
+
+    tableEl.innerHTML = `
+      <div class="card">
+        <div class="scroll-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Ticker</th><th>Company</th><th>Sector</th>
+                <th>Weight %</th><th>Price</th><th>Shares</th><th>$ Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${data.positions.map(p => `
+                <tr>
+                  <td><span class="font-mono font-bold text-white">${p.ticker}</span></td>
+                  <td class="text-gray-300">${p.company}</td>
+                  <td><span style="color:${SECTOR_COLORS[p.sector] || '#9ca3af'}">${SECTOR_LABELS[p.sector] || p.sector}</span></td>
+                  <td class="text-indigo-300 font-semibold">${p.weight_pct}%</td>
+                  <td class="text-gray-300">${p.price != null ? '$' + p.price.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '<span class="text-gray-600">N/A</span>'}</td>
+                  <td class="text-white font-semibold">${p.shares}</td>
+                  <td class="text-emerald-400">$${p.actual_dollars.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+        <div class="px-4 py-3 border-t border-gray-800 flex gap-6 text-sm">
+          <span class="text-gray-400">Coverage: <span class="text-white font-semibold">${data.coverage_pct}%</span></span>
+          <span class="text-gray-400">Invested: <span class="text-emerald-400 font-semibold">$${data.total_invested.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span></span>
+          <span class="text-gray-400">Cash remaining: <span class="text-yellow-400 font-semibold">$${data.cash_leftover.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</span></span>
+        </div>
+      </div>`;
+  } catch (e) {
+    summaryEl.textContent = '';
+    tableEl.innerHTML = `<div class="card p-4 text-red-400 text-sm">Error: ${e.message}</div>`;
+  }
+}
+
+// ─── Backtest ────────────────────────────────────────────────────
+let _backtestLoaded = false;
+
+async function loadBacktest(forceRefresh) {
+  const loading = document.getElementById('backtest-loading');
+  const empty   = document.getElementById('backtest-empty');
+  const results = document.getElementById('backtest-results');
+
+  loading.classList.remove('hidden');
+  empty.classList.add('hidden');
+  results.classList.add('hidden');
+
+  try {
+    const url = forceRefresh ? '/api/backtest?force_refresh=true' : '/api/backtest';
+    const res = await fetch(url);
+
+    if (res.status === 404) {
+      loading.classList.add('hidden');
+      empty.classList.remove('hidden');
+      document.querySelector('#backtest-empty .text-lg').textContent = 'No backtest run yet — click Run Backtest below';
+      return;
+    }
+
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+
+    const data = await res.json();
+    loading.classList.add('hidden');
+    _backtestLoaded = true;
+    renderBacktest(data);
+    results.classList.remove('hidden');
+  } catch (e) {
+    loading.classList.add('hidden');
+    empty.classList.remove('hidden');
+    document.querySelector('#backtest-empty .text-lg').textContent = 'Error loading backtest: ' + e.message;
+    document.querySelector('#backtest-empty .text-gray-400').textContent = 'Click "Run Backtest" to try running one now.';
+  }
+}
+
+async function runBacktest() {
+  const btn = document.getElementById('backtest-run-btn');
+  btn.disabled = true;
+  btn.textContent = '⏳ Running...';
+  _backtestLoaded = false;
+  await loadBacktest(true);
+  btn.disabled = false;
+  btn.textContent = '▶ Run Backtest';
+}
+
+function renderBacktest(data) {
+  const s = data.summary || {};
+  const quarters = data.quarters || [];
+
+  // KPI cards
+  document.getElementById('bt-hit-rate').textContent =
+    s.hit_rate != null ? Math.round(s.hit_rate * 100) + '%' : '—';
+
+  const excess = s.avg_excess_return_pct;
+  const excessEl = document.getElementById('bt-avg-excess');
+  if (excess != null) {
+    excessEl.textContent = (excess >= 0 ? '+' : '') + excess.toFixed(1) + '% / quarter';
+    excessEl.className = 'text-2xl font-bold ' + (excess >= 0 ? 'green' : 'red');
+  } else {
+    excessEl.textContent = '—';
+    excessEl.className = 'text-2xl font-bold text-gray-400';
+  }
+
+  document.getElementById('bt-tilt-accuracy').textContent =
+    s.sector_tilt_accuracy != null ? Math.round(s.sector_tilt_accuracy * 100) + '%' : '—';
+  document.getElementById('bt-n-quarters').textContent =
+    s.n_quarters != null ? s.n_quarters + ' quarters' : '—';
+
+  const cumModel = s.cumulative_model_return_pct;
+  const cumBench = s.cumulative_benchmark_return_pct;
+  document.getElementById('bt-cum-model').textContent =
+    cumModel != null ? (cumModel >= 0 ? '+' : '') + cumModel.toFixed(1) + '%' : '—';
+  document.getElementById('bt-cum-bench').textContent =
+    cumBench != null ? (cumBench >= 0 ? '+' : '') + cumBench.toFixed(1) + '%' : '—';
+
+  // Build cumulative return series from per-quarter realized/benchmark returns
+  const qLabels = quarters.map(function(q) { return q.quarter; });
+  let modelCum = 1, benchCum = 1;
+  const modelCums = [], benchCums = [];
+  for (let i = 0; i < quarters.length; i++) {
+    const q = quarters[i];
+    modelCum *= (1 + (q.realized_return_pct || 0) / 100);
+    benchCum *= (1 + (q.benchmark_return_pct || 0) / 100);
+    modelCums.push(+((modelCum - 1) * 100).toFixed(2));
+    benchCums.push(+((benchCum - 1) * 100).toFixed(2));
+  }
+
+  if (backtestChart) backtestChart.destroy();
+  const ctx = document.getElementById('backtestChart').getContext('2d');
+  backtestChart = new Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: qLabels,
+      datasets: [
+        {
+          label: 'Model (sector tilt)',
+          data: modelCums,
+          borderColor: '#6366f1',
+          backgroundColor: 'rgba(99,102,241,0.1)',
+          fill: true,
+          tension: 0.3,
+          pointRadius: 4,
+          pointBackgroundColor: '#6366f1',
+        },
+        {
+          label: 'Equal-weight benchmark',
+          data: benchCums,
+          borderColor: '#6b7280',
+          borderDash: [5, 5],
+          backgroundColor: 'transparent',
+          fill: false,
+          tension: 0.3,
+          pointRadius: 3,
+          pointBackgroundColor: '#6b7280',
+        },
+      ],
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { labels: { color: '#9ca3af', font: { size: 12 }, padding: 16 } },
+        tooltip: { callbacks: {
+          label: function(ctx) {
+            return ' ' + ctx.dataset.label + ': ' + (ctx.raw >= 0 ? '+' : '') + ctx.raw + '%';
+          },
+        }},
+      },
+      scales: {
+        x: { ticks: { color: '#6b7280', font: { size: 11 } }, grid: { color: '#1f2937' } },
+        y: {
+          title: { display: true, text: 'Cumulative Return (%)', color: '#6b7280' },
+          ticks: { color: '#6b7280', callback: function(v) { return v + '%'; } },
+          grid: { color: '#1f2937' },
+        },
+      },
+    },
+  });
+
+  // Per-quarter table
+  const tbody = document.getElementById('backtest-tbody');
+  tbody.innerHTML = quarters.map(function(q) {
+    const beat = q.beat_benchmark;
+    const vsColor   = (q.vs_benchmark_pct  != null && q.vs_benchmark_pct  >= 0) ? 'green' : 'red';
+    const realColor = (q.realized_return_pct != null && q.realized_return_pct >= 0) ? 'green' : 'red';
+    const predicted = q.predicted_return_pct != null ? q.predicted_return_pct.toFixed(1) + '%' : '—';
+    const realized  = q.realized_return_pct  != null ? (q.realized_return_pct  >= 0 ? '+' : '') + q.realized_return_pct.toFixed(1)  + '%' : '—';
+    const benchmark = q.benchmark_return_pct != null ? (q.benchmark_return_pct >= 0 ? '+' : '') + q.benchmark_return_pct.toFixed(1) + '%' : '—';
+    const vs        = q.vs_benchmark_pct     != null ? (q.vs_benchmark_pct     >= 0 ? '+' : '') + q.vs_benchmark_pct.toFixed(1)     + '%' : '—';
+    const tiltLabel = SECTOR_LABELS[q.recommended_sector_tilt] || q.recommended_sector_tilt || '—';
+    const tiltColor = SECTOR_COLORS[q.recommended_sector_tilt] || '#9ca3af';
+    return '<tr>' +
+      '<td class="font-mono font-bold text-white">' + q.quarter + '</td>' +
+      '<td style="color:' + tiltColor + '">' + tiltLabel + '</td>' +
+      '<td class="text-gray-500 text-xs">' + predicted + ' <span class="text-gray-600">(signal)</span></td>' +
+      '<td class="' + realColor + ' font-semibold">' + realized + '</td>' +
+      '<td class="text-gray-400">' + benchmark + '</td>' +
+      '<td class="' + vsColor + ' font-semibold">' + vs + '</td>' +
+      '<td class="text-lg">' + (beat ? '<span class="green">✓</span>' : '<span class="red">✗</span>') + '</td>' +
+      '</tr>';
+  }).join('');
 }
 
 // ─── Boot ────────────────────────────────────────────────────────

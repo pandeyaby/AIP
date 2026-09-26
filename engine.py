@@ -47,14 +47,30 @@ def init_db():
             p5_return REAL,
             p95_return REAL,
             n_valid_tickers INTEGER,
+            max_drawdown REAL,
+            calmar_ratio REAL,
+            p50_outcome REAL,
             run_at TEXT DEFAULT (datetime('now'))
         )
     """)
+    # Add new columns to existing databases that pre-date this schema
+    for col, coltype in [("max_drawdown", "REAL"), ("calmar_ratio", "REAL"), ("p50_outcome", "REAL")]:
+        try:
+            c.execute(f"ALTER TABLE simulations ADD COLUMN {col} {coltype}")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
     c.execute("""
         CREATE TABLE IF NOT EXISTS price_cache (
             ticker TEXT PRIMARY KEY,
             data TEXT NOT NULL,
             fetched_at TEXT NOT NULL
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS backtests (
+            run_key TEXT PRIMARY KEY,
+            result_json TEXT NOT NULL,
+            run_at TEXT NOT NULL
         )
     """)
     conn.commit()
@@ -143,7 +159,15 @@ def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
     returns = np.log(prices / prices.shift(1)).dropna(how="all")
     # Keep only columns with enough history
     valid = returns.columns[returns.count() >= 40]
-    return returns[valid].dropna()
+    valid_returns = returns[valid]
+    # Drop rows only if >20% of tickers are missing (not just one)
+    threshold = int(len(valid_returns.columns) * 0.8)
+    valid_returns = valid_returns.dropna(thresh=threshold)
+    # Forward-fill remaining small gaps (max 2 weeks)
+    valid_returns = valid_returns.fillna(method='ffill', limit=2)
+    # Fill any remaining NaNs with 0 (no return that week)
+    valid_returns = valid_returns.fillna(0)
+    return valid_returns
 
 
 def compute_expected_returns(returns: pd.DataFrame, momentum_weight=0.6) -> pd.Series:
@@ -179,7 +203,7 @@ def run_monte_carlo(
     port_returns, port_vols, port_sharpes = [], [], []
     weight_matrix = []
 
-    rng = np.random.default_rng(42)
+    rng = np.random.default_rng()
 
     for _ in range(n_simulations):
         w = rng.dirichlet(np.ones(n))
@@ -231,6 +255,97 @@ def run_monte_carlo(
             "p75_return": float(np.percentile(port_returns, 75)),
             "p95_return": float(np.percentile(port_returns, 95)),
         },
+    }
+
+
+# ─── Outcome Path Simulation ─────────────────────────────────────────────────
+
+def simulate_outcome_paths(
+    returns: pd.DataFrame,
+    weights: dict,       # {ticker: weight} — the best-sharpe weights
+    n_paths: int = 5000,
+    horizon_weeks: int = 13,   # one quarter
+) -> dict:
+    """
+    Simulate n_paths of actual portfolio return outcomes over horizon_weeks
+    using bootstrapped weekly returns (preserves correlation structure).
+
+    Returns true outcome percentiles — what you might actually make/lose.
+    """
+    tickers = [t for t in weights if t in returns.columns]
+    w = np.array([weights[t] for t in tickers])
+    w = w / w.sum()
+
+    port_returns = returns[tickers].values  # shape: (weeks, tickers)
+    n_weeks = len(port_returns)
+
+    rng = np.random.default_rng()
+    path_returns = []
+
+    for _ in range(n_paths):
+        # Bootstrap: sample horizon_weeks with replacement from historical weeks
+        idx = rng.integers(0, n_weeks, size=horizon_weeks)
+        sampled = port_returns[idx]  # (horizon_weeks, tickers)
+        weekly_port = sampled @ w    # (horizon_weeks,) portfolio return each week
+        cumulative = float(np.sum(weekly_port))   # log return
+        path_returns.append(cumulative)
+
+    path_returns = np.array(path_returns)
+    # Convert log returns to simple returns for display
+    simple_returns = np.expm1(path_returns)
+
+    return {
+        "n_paths": n_paths,
+        "horizon_weeks": horizon_weeks,
+        "p5_outcome": float(np.percentile(simple_returns, 5)),
+        "p25_outcome": float(np.percentile(simple_returns, 25)),
+        "p50_outcome": float(np.percentile(simple_returns, 50)),
+        "p75_outcome": float(np.percentile(simple_returns, 75)),
+        "p95_outcome": float(np.percentile(simple_returns, 95)),
+        "prob_positive": float(np.mean(simple_returns > 0)),
+        "prob_beat_5pct": float(np.mean(simple_returns > 0.05)),
+        "expected_loss_if_negative": float(np.mean(simple_returns[simple_returns < 0])) if np.any(simple_returns < 0) else 0.0,
+        "label": "Bootstrapped quarterly outcome distribution (preserves correlation structure)"
+    }
+
+
+# ─── Drawdown Metrics ─────────────────────────────────────────────────────────
+
+def compute_drawdown_metrics(
+    returns: pd.DataFrame,
+    weights: dict,    # {ticker: weight}
+) -> dict:
+    """
+    Compute historical drawdown metrics for a given weight allocation.
+    """
+    tickers = [t for t in weights if t in returns.columns]
+    w = np.array([weights[t] for t in tickers])
+    w = w / w.sum()
+
+    port_log_returns = returns[tickers].values @ w
+    cum_returns = np.cumsum(port_log_returns)
+    cum_simple = np.expm1(cum_returns)
+
+    # Rolling peak
+    running_max = np.maximum.accumulate(cum_simple + 1)
+    drawdowns = (cum_simple + 1) / running_max - 1
+
+    max_drawdown = float(np.min(drawdowns))
+
+    # Annualized return (from compute_expected_returns logic)
+    ann_return = float(np.mean(port_log_returns) * 52)
+
+    calmar = ann_return / abs(max_drawdown) if max_drawdown != 0 else 0.0
+
+    # Volatility
+    ann_vol = float(np.std(port_log_returns) * np.sqrt(52))
+
+    return {
+        "max_drawdown_pct": round(max_drawdown * 100, 2),
+        "calmar_ratio": round(calmar, 3),
+        "ann_return_pct": round(ann_return * 100, 1),
+        "ann_vol_pct": round(ann_vol * 100, 1),
+        "label": "Based on 2-year historical weekly returns"
     }
 
 
@@ -331,16 +446,25 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
     init_db()
     quarter = get_current_quarter()
 
-    # Filter tradeable tickers (skip pre-rev / no-ticker)
+    # All tickers with any moat score — for the Holdings display
     tradeable = [
         c for c in companies
         if c["ticker"] and c["ticker"] != "—"
-        and c["moat"] >= 2  # include all with any moat
+        and c["moat"] >= 2
     ]
 
-    tickers = [c["ticker"] for c in tradeable]
+    # Optimization universe: exclude pre-rev and speculative low-moat names
+    # These have volatile short histories that distort the efficient frontier
+    optimization_universe = [
+        c for c in tradeable
+        if c.get("valuation") not in ("Pre-rev",)
+        and not (c.get("valuation") == "Speculative" and c.get("moat", 0) <= 2)
+    ]
+
+    tickers = [c["ticker"] for c in optimization_universe]
     if progress_cb:
-        progress_cb({"step": "fetch_prices", "n": len(tickers)})
+        progress_cb({"step": "fetch_prices", "n": len(tickers),
+                     "n_optimization_universe": len(optimization_universe)})
 
     prices = fetch_prices(tickers)
     if progress_cb:
@@ -356,7 +480,7 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
         progress_cb({"step": "monte_carlo", "n_valid": len(valid_tickers)})
 
     # Lookup company data for valid tickers
-    valid_companies = [c for c in tradeable if c["ticker"] in valid_tickers]
+    valid_companies = [c for c in optimization_universe if c["ticker"] in valid_tickers]
 
     # Run MC
     mc_result = run_monte_carlo(returns)
@@ -378,6 +502,12 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
         final_weights = tilt_result["tilts"][best_sector]["weights"]
     else:
         final_weights = mc_result["best_sharpe"]["weights"]
+
+    # Outcome path simulation (true P5/P95)
+    outcome_paths = simulate_outcome_paths(returns, final_weights)
+
+    # Drawdown metrics
+    drawdown = compute_drawdown_metrics(returns, final_weights)
 
     # Enrich with company metadata
     ticker_meta = {c["ticker"]: c for c in valid_companies}
@@ -428,9 +558,11 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
     best = mc["best_sharpe"]
     conn.execute(
         "INSERT INTO simulations (quarter, best_sector_tilt, sharpe, expected_return, "
-        "expected_vol, p5_return, p95_return, n_valid_tickers) VALUES (?,?,?,?,?,?,?,?)",
+        "expected_vol, p5_return, p95_return, n_valid_tickers, "
+        "max_drawdown, calmar_ratio, p50_outcome) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
         (quarter, best_sector, best["sharpe"], best["return"], best["vol"],
-         mc["percentiles"]["p5_return"], mc["percentiles"]["p95_return"], len(valid_tickers))
+         mc["percentiles"]["p5_return"], mc["percentiles"]["p95_return"], len(valid_tickers),
+         drawdown["max_drawdown_pct"], drawdown["calmar_ratio"], outcome_paths["p50_outcome"])
     )
     conn.commit()
     conn.close()
@@ -438,6 +570,7 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
     return {
         "quarter": quarter,
         "n_companies_total": len(companies),
+        "n_companies_optimization": len(optimization_universe),
         "n_valid_tickers": len(valid_tickers),
         "best_sector_tilt": best_sector,
         "allocations": allocations,
@@ -457,6 +590,8 @@ def run_full_simulation(companies: list[dict], progress_cb=None) -> dict:
             "vols": [round(v * 100, 2) for v in mc["cloud"]["vols"][::4]],
             "sharpes": [round(s, 3) for s in mc["cloud"]["sharpes"][::4]],
         },
+        "outcome_paths": outcome_paths,
+        "drawdown": drawdown,
     }
 
 

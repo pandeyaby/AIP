@@ -9,9 +9,17 @@ Monte Carlo-driven quarterly sector rotation engine. Identifies optimal sector t
 
 ## Q2 2026 Recommendation
 - **Best Sector Tilt:** Utilities & Power (Sharpe 7.62)
-- **Expected Return:** 138.6% annualized
-- **P5 → P95 Range:** 62% → 91%
+- **Trailing momentum signal:** 138.6% annualized (last-quarter momentum extrapolated — not a forecast)
+- **Portfolio mean estimate range P5→P95:** 62%→91% (spread of mean estimates across weight combinations — not outcome probabilities)
 - 8,000 Monte Carlo simulations across 142 valid tickers
+
+## How to read the outputs
+
+- **Expected Return %** — trailing momentum signal: if last quarter's price trends continued for a full year, this is the projected return. It is backward-looking, not a forecast.
+- **Sharpe Ratio** — historical return-to-volatility ratio on the same trailing window. A high Sharpe here reflects a strong recent trend, not a prediction of future efficiency.
+- **P5→P95 Range** — the range of *average expected returns* across 8,000 random weight combinations. This is NOT an outcome probability range. It shows how sensitive the mean return estimate is to diversification choices.
+- **Sector Tilt Winner** — the sector whose historical risk/return profile produced the best optimizer score when constrained to 30–50% of the portfolio. Use as a trend signal, not a guarantee.
+- **Allocation Weights** — in-sample optimized weights based on recent price history. Rebalance quarterly and treat as a starting framework, not a precise prescription.
 
 ## How It Works
 

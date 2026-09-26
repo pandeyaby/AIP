@@ -3,6 +3,7 @@ AI Industrial Revolution Portfolio — FastAPI Server
 Quarterly Monte Carlo Sector Rotation Engine
 """
 import json
+import math
 import asyncio
 from pathlib import Path
 from typing import Optional
@@ -16,6 +17,9 @@ from engine import (
     init_db, get_current_quarter, run_full_simulation,
     get_allocation_history, fetch_prices, compute_returns,
     compute_expected_returns, COMPANIES_PATH
+)
+from backtest import (
+    run_walk_forward_backtest, save_backtest_to_db, load_backtest_from_db
 )
 
 BASE_DIR = Path(__file__).parent
@@ -162,6 +166,205 @@ async def allocation_history():
     return {"quarters": history}
 
 
+@app.get("/api/allocation/diff")
+async def allocation_diff():
+    """Quarter-over-quarter allocation diff: positions and sector shifts."""
+    history = get_allocation_history()
+    if len(history) < 2:
+        return {"status": "insufficient_history", "quarters_available": len(history)}
+
+    current = history[0]
+    previous = history[1]
+
+    curr_q = current["quarter"]
+    prev_q = previous["quarter"]
+
+    # Build ticker → weight maps
+    curr_map = {a["ticker"]: {"weight": a["weight"], "sector": a["sector"]}
+                for a in current["allocations"]}
+    prev_map = {a["ticker"]: {"weight": a["weight"], "sector": a["sector"]}
+                for a in previous["allocations"]}
+
+    # Enrich with company name
+    ticker_meta = {c["ticker"]: c for c in COMPANIES}
+
+    all_tickers = set(curr_map) | set(prev_map)
+    positions = []
+    summary = {"new_positions": 0, "removed_positions": 0,
+               "increased": 0, "decreased": 0, "unchanged": 0}
+
+    for ticker in all_tickers:
+        in_curr = ticker in curr_map
+        in_prev = ticker in prev_map
+
+        curr_weight = curr_map[ticker]["weight"] if in_curr else 0.0
+        prev_weight = prev_map[ticker]["weight"] if in_prev else 0.0
+        sector = (curr_map[ticker]["sector"] if in_curr
+                  else prev_map[ticker]["sector"])
+        meta = ticker_meta.get(ticker, {})
+        company = meta.get("company", ticker)
+        delta = round(curr_weight - prev_weight, 2)
+
+        if in_curr and not in_prev:
+            change = "new"
+            summary["new_positions"] += 1
+        elif in_prev and not in_curr:
+            change = "removed"
+            summary["removed_positions"] += 1
+        elif delta > 0.5:
+            change = "increased"
+            summary["increased"] += 1
+        elif delta < -0.5:
+            change = "decreased"
+            summary["decreased"] += 1
+        else:
+            change = "unchanged"
+            summary["unchanged"] += 1
+
+        positions.append({
+            "ticker": ticker,
+            "company": company,
+            "sector": sector,
+            "change": change,
+            "prev_weight": round(prev_weight, 2),
+            "curr_weight": round(curr_weight, 2),
+            "delta": delta,
+        })
+
+    # Sort: new first, then removed, then by abs delta desc
+    change_order = {"new": 0, "removed": 1, "increased": 2, "decreased": 3, "unchanged": 4}
+    positions.sort(key=lambda p: (change_order[p["change"]], -abs(p["delta"])))
+
+    # Sector allocation comparison
+    curr_sector: dict[str, float] = {}
+    for a in current["allocations"]:
+        s = a["sector"]
+        curr_sector[s] = round(curr_sector.get(s, 0) + a["weight"], 2)
+
+    prev_sector: dict[str, float] = {}
+    for a in previous["allocations"]:
+        s = a["sector"]
+        prev_sector[s] = round(prev_sector.get(s, 0) + a["weight"], 2)
+
+    all_sectors = set(curr_sector) | set(prev_sector)
+    sector_shift = {}
+    for s in all_sectors:
+        prev_pct = round(prev_sector.get(s, 0.0), 2)
+        curr_pct = round(curr_sector.get(s, 0.0), 2)
+        sector_shift[s] = {
+            "prev_pct": prev_pct,
+            "curr_pct": curr_pct,
+            "delta": round(curr_pct - prev_pct, 2),
+        }
+
+    # Best sector each quarter (prefer simulation metadata, fall back to highest weight)
+    prev_best = (previous.get("simulation") or {}).get("best_sector_tilt")
+    curr_best = (current.get("simulation") or {}).get("best_sector_tilt")
+    if not prev_best:
+        prev_best = max(prev_sector, key=lambda s: prev_sector[s]) if prev_sector else None
+    if not curr_best:
+        curr_best = max(curr_sector, key=lambda s: curr_sector[s]) if curr_sector else None
+
+    tilt_changed = prev_best != curr_best
+
+    return {
+        "current_quarter": curr_q,
+        "previous_quarter": prev_q,
+        "sector_shift": sector_shift,
+        "tilt_changed": tilt_changed,
+        "prev_best_sector": prev_best,
+        "curr_best_sector": curr_best,
+        "positions": positions,
+        "summary": summary,
+    }
+
+
+@app.get("/api/allocation/sizing")
+async def allocation_sizing(portfolio_value: float = 10000, quarter: Optional[str] = None):
+    """
+    Compute dollar position sizing for a given portfolio value.
+    Uses the latest (or specified quarter) allocation weights from DB,
+    then fetches recent prices to compute whole-share positions.
+    """
+    history = get_allocation_history()
+    if not history:
+        raise HTTPException(status_code=404, detail="No allocations yet. Run simulation first.")
+
+    # Find the target quarter entry
+    if quarter:
+        entry = next((h for h in history if h["quarter"] == quarter), None)
+        if entry is None:
+            raise HTTPException(status_code=404, detail=f"No allocation found for quarter {quarter}")
+    else:
+        entry = history[0]  # most recent
+
+    used_quarter = entry["quarter"]
+    allocations = entry.get("allocations", [])
+    if not allocations:
+        raise HTTPException(status_code=404, detail="No allocations in the selected quarter.")
+
+    # Enrich with company metadata
+    ticker_meta = {c["ticker"]: c for c in COMPANIES}
+    tickers = [a["ticker"] for a in allocations]
+
+    # Fetch recent prices (5d daily, take most recent close)
+    prices_df = fetch_prices(tickers, period="5d", interval="1d", cache_hours=1)
+
+    # Build latest price map
+    latest_prices = {}
+    if not prices_df.empty:
+        for t in prices_df.columns:
+            series = prices_df[t].dropna()
+            if not series.empty:
+                latest_prices[t] = float(series.iloc[-1])
+
+    positions = []
+    for a in allocations:
+        t = a["ticker"]
+        weight_pct = a["weight"]
+        meta = ticker_meta.get(t, {})
+
+        price = latest_prices.get(t)
+        target_dollars = round(weight_pct / 100 * portfolio_value, 2)
+
+        if price and price > 0:
+            shares = math.floor(target_dollars / price)
+            actual_dollars = round(shares * price, 2)
+            leftover = round(target_dollars - actual_dollars, 2)
+        else:
+            shares = 0
+            actual_dollars = 0.0
+            leftover = round(target_dollars, 2)
+
+        positions.append({
+            "ticker": t,
+            "company": meta.get("company", t),
+            "sector": a.get("sector", meta.get("sector", "")),
+            "weight_pct": weight_pct,
+            "target_dollars": target_dollars,
+            "price": round(price, 2) if price else None,
+            "shares": shares,
+            "actual_dollars": actual_dollars,
+            "leftover": leftover,
+        })
+
+    # Sort by target_dollars descending
+    positions.sort(key=lambda x: -x["target_dollars"])
+
+    total_invested = round(sum(p["actual_dollars"] for p in positions), 2)
+    cash_leftover = round(portfolio_value - total_invested, 2)
+    coverage_pct = round(total_invested / portfolio_value * 100, 2) if portfolio_value > 0 else 0.0
+
+    return {
+        "portfolio_value": portfolio_value,
+        "quarter": used_quarter,
+        "total_invested": total_invested,
+        "cash_leftover": cash_leftover,
+        "coverage_pct": coverage_pct,
+        "positions": positions,
+    }
+
+
 # ─── Returns Analysis ─────────────────────────────────────────────────────────
 
 @app.get("/api/returns")
@@ -209,6 +412,43 @@ async def sector_returns():
         "bottom_performers": ticker_returns[-10:],
         "all": ticker_returns,
     }
+
+
+# ─── Backtest ─────────────────────────────────────────────────────────────────
+
+@app.get("/api/backtest")
+async def get_backtest(
+    start_quarter: str = "2024Q1",
+    force_refresh: bool = False,
+):
+    """
+    Run walk-forward quarterly backtest and return results.
+
+    Uses cached results from DB when available. Pass force_refresh=true to rerun.
+    Note: first run takes several minutes as it fetches 5y of price data.
+    """
+    init_db()
+
+    if not force_refresh:
+        cached = load_backtest_from_db()
+        if cached:
+            cached["from_cache"] = True
+            return cached
+
+    def _progress(msg: dict):
+        print(f"[BACKTEST] {msg}")
+
+    result = run_walk_forward_backtest(
+        COMPANIES,
+        start_quarter=start_quarter,
+        progress_cb=_progress,
+    )
+
+    if "error" not in result:
+        save_backtest_to_db(result)
+
+    result["from_cache"] = False
+    return result
 
 
 # ─── Run ──────────────────────────────────────────────────────────────────────
