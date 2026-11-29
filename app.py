@@ -5,6 +5,7 @@ Quarterly Monte Carlo Sector Rotation Engine
 import json
 import math
 import asyncio
+import os
 from pathlib import Path
 from typing import Optional
 from fastapi import FastAPI, BackgroundTasks, HTTPException
@@ -455,8 +456,10 @@ async def get_backtest(
 
 if __name__ == "__main__":
     init_db()
+    port = int(os.environ.get("PORT", 8765))
+    host = os.environ.get("HOST", "0.0.0.0")
     print("🚀 AI Industrial Revolution Portfolio")
     print(f"   Companies: {len(COMPANIES)}")
     print(f"   Quarter:   {get_current_quarter()}")
-    print(f"   URL:       http://localhost:8765")
-    uvicorn.run(app, host="0.0.0.0", port=8765, log_level="info")
+    print(f"   URL:       http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port, log_level="info")
