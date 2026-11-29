@@ -164,7 +164,8 @@ def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
     threshold = int(len(valid_returns.columns) * 0.8)
     valid_returns = valid_returns.dropna(thresh=threshold)
     # Forward-fill remaining small gaps (max 2 weeks)
-    valid_returns = valid_returns.fillna(method='ffill', limit=2)
+    # pandas 3 removed fillna(method=...); use .ffill() instead
+    valid_returns = valid_returns.ffill(limit=2)
     # Fill any remaining NaNs with 0 (no return that week)
     valid_returns = valid_returns.fillna(0)
     return valid_returns

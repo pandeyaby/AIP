@@ -1,17 +1,29 @@
 # 🤖 AI Industrial Revolution Portfolio
 
+[![CI](https://github.com/pandeyaby/AIP/actions/workflows/ci.yml/badge.svg)](https://github.com/pandeyaby/AIP/actions/workflows/ci.yml)
+
 **145 companies across Core AI Stack, Optics & Photonics, Quantum Computing, and Utilities & Power.**
 
 Monte Carlo-driven quarterly sector rotation engine. Identifies optimal sector tilts every quarter to maximize risk-adjusted returns.
 
-## 🔴 Live Dashboard
+## Live dashboard (static snapshot)
+
 👉 **[pandeyaby.github.io/AIP](https://pandeyaby.github.io/AIP)**
 
-## Q2 2026 Recommendation
-- **Best Sector Tilt:** Utilities & Power (Sharpe 7.62)
-- **Trailing momentum signal:** 138.6% annualized (last-quarter momentum extrapolated — not a forecast)
-- **Portfolio mean estimate range P5→P95:** 62%→91% (spread of mean estimates across weight combinations — not outcome probabilities)
-- 8,000 Monte Carlo simulations across 142 valid tickers
+> **GitHub Pages serves a static snapshot** from `docs/` (not the live FastAPI API).  
+> Snapshot as of **2026-11-29** (quarter **2026Q4**). Rebuild with `python scripts/build_pages.py`.
+
+### Example output (2026Q4 snapshot, as of 2026-11-29)
+
+- **Best Sector Tilt:** Core AI Stack
+- Trailing momentum / mean-estimate figures are backward-looking — see honesty labels in the UI
+- 8,000 Monte Carlo simulations across 126 valid tickers
+
+Screenshots (live app after a simulation run):
+
+| Live dashboard | Allocation | Backtest | Pages snapshot |
+|----------------|------------|----------|----------------|
+| ![Dashboard](docs/screenshots/dashboard.png) | ![Allocation](docs/screenshots/allocation.png) | ![Backtest](docs/screenshots/backtest.png) | ![Pages](docs/screenshots/pages-snapshot.png) |
 
 ## How to read the outputs
 
@@ -40,14 +52,41 @@ Monte Carlo-driven quarterly sector rotation engine. Identifies optimal sector t
 Added beyond spreadsheet: ARM, TSM, ASML, SentinelOne, Rubrik, The Trade Desk, Axon, GitLab
 
 ## Run Locally
+
+Requires **Python 3.13+**.
+
 ```bash
-pip install fastapi uvicorn yfinance numpy pandas scipy
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
 python app.py
-# → http://localhost:8765
+# → http://127.0.0.1:8765  (or $PORT if set)
 ```
 
-## Deploy
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy)
+Or: `./start.sh` (uses `.venv/bin/python` when present, otherwise `python3`).
+
+### Tests
+
+```bash
+pytest -q
+```
+
+### Refresh the GitHub Pages snapshot
+
+```bash
+python scripts/build_pages.py          # live yfinance pull + simulation
+python scripts/build_pages.py --offline  # only bump snapshot metadata
+```
+
+## Deploy (FastAPI — separate hosting)
+
+The live API is intended for its own host (e.g. Render). This repo includes `Dockerfile` (Python 3.13) and `render.yaml`; **deploy is not performed by this PR**.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/pandeyaby/AIP)
+
+## License
+
+MIT © 2026 Abhinav Pandey — see [LICENSE](LICENSE).
 
 ---
 *Not investment advice. Quantitative research tool only.*
